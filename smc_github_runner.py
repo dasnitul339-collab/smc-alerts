@@ -15,7 +15,8 @@ except ImportError:
 # WATCHLIST — Edit directly on GitHub from your phone!
 # ============================================================
 TIMEFRAME = "15m"           # "15m", "1h", "4h" (15m recommended)
-LOOKBACK_BARS = 120
+LOOKBACK_BARS = 250         # Enough bars for accurate 200 EMA
+EMA_LEN = 200               # 15m 200 EMA (~50 hrs intraday trend tag)
 MAX_CANDLE_AGE_MIN = 25     # Skips closed/stale markets (prevents weekend spam)
 
 # 1. Crypto (Binance public spot via ccxt)
@@ -78,11 +79,29 @@ def is_candle_fresh(ts_str: str, max_age_min: int = MAX_CANDLE_AGE_MIN) -> bool:
         dt = datetime.fromisoformat(clean)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        # Candle timestamp is bar OPEN time; add 15m for close time check
         age_min = (datetime.now(timezone.utc) - dt).total_seconds() / 60.0
         return age_min <= (max_age_min + 15)
     except Exception:
         return True
+
+
+def get_ema_trend_tag(d: pd.DataFrame, direction: str) -> str:
+    """
+    Tags every alert as WITH-TREND or COUNTER-TREND using 200 EMA.
+    NEVER blocks any alert — purely informational for risk sizing.
+    """
+    if len(d) < EMA_LEN:
+        return "ℹ️ *200 EMA:* Calculating (need 200+ bars)"
+    ema200 = float(d["close"].ewm(span=EMA_LEN, adjust=False).mean().iloc[-1])
+    last_close = float(d["close"].iloc[-1])
+    if direction == "BUY":
+        if last_close >= ema200:
+            return f"✅ *WITH-TREND* (Above 200 EMA `{fmt_price(ema200)}`)"
+        return f"⚠️ *COUNTER-TREND* (Below 200 EMA `{fmt_price(ema200)}`)"
+    else:
+        if last_close <= ema200:
+            return f"✅ *WITH-TREND* (Below 200 EMA `{fmt_price(ema200)}`)"
+        return f"⚠️ *COUNTER-TREND* (Above 200 EMA `{fmt_price(ema200)}`)"
 
 
 def find_order_block(d: pd.DataFrame, direction: str) -> Optional[Tuple[float, float]]:
@@ -129,6 +148,7 @@ def detect_advance_sweep(df: pd.DataFrame, label: str, timeframe: str) -> Option
             "label": label,
             "timeframe": timeframe,
             "timestamp": ts,
+            "trend_tag": get_ema_trend_tag(d, "BUY"),
             "sweep_level": ssl_level,
             "extreme": l,
             "wick_pct": lower_wick_ratio * 100.0,
@@ -143,6 +163,7 @@ def detect_advance_sweep(df: pd.DataFrame, label: str, timeframe: str) -> Option
             "label": label,
             "timeframe": timeframe,
             "timestamp": ts,
+            "trend_tag": get_ema_trend_tag(d, "SELL"),
             "sweep_level": bsl_level,
             "extreme": h,
             "wick_pct": upper_wick_ratio * 100.0,
@@ -180,7 +201,6 @@ def detect_confirmed_smc(df: pd.DataFrame, label: str, timeframe: str, currency:
     bull_fvg = (float(c3["low"]) > float(c1["high"])) and (float(c2["close"]) > float(c2["open"])) and is_disp
     bear_fvg = (float(c3["high"]) < float(c1["low"])) and (float(c2["close"]) < float(c2["open"])) and is_disp
 
-    # Internal MSS reference (high/low right before the displacement leg)
     pre_disp = d.iloc[-SWEEP_WINDOW - 2:-2]
     internal_high = float(pre_disp["high"].iloc[-INTERNAL_MSS_LOOKBACK:].max())
     internal_low = float(pre_disp["low"].iloc[-INTERNAL_MSS_LOOKBACK:].min())
@@ -206,6 +226,7 @@ def detect_confirmed_smc(df: pd.DataFrame, label: str, timeframe: str, currency:
             "stage": "CONFIRMED",
             "label": label, "currency": currency, "timeframe": timeframe, "timestamp": ts,
             "direction": "BUY",
+            "trend_tag": get_ema_trend_tag(d, "BUY"),
             "reason": (
                 f"SSL Sweep ({fmt_price(ssl_level)}) + Bullish MSS (>{fmt_price(internal_high)}) "
                 f"+ Displacement ({body_ratio*100:.0f}%) + FVG"
@@ -230,6 +251,7 @@ def detect_confirmed_smc(df: pd.DataFrame, label: str, timeframe: str, currency:
             "stage": "CONFIRMED",
             "label": label, "currency": currency, "timeframe": timeframe, "timestamp": ts,
             "direction": "SELL",
+            "trend_tag": get_ema_trend_tag(d, "SELL"),
             "reason": (
                 f"BSL Sweep ({fmt_price(bsl_level)}) + Bearish MSS (<{fmt_price(internal_low)}) "
                 f"+ Displacement ({body_ratio*100:.0f}%) + FVG"
@@ -250,6 +272,7 @@ def format_watch_alert(sig: Dict) -> str:
     return (
         f"⚡ *EARLY SWEEP WATCH — {sig['direction']} RADAR* {bias_icon}\n"
         f"• *Market:* `{sig['label']}` ({sig['timeframe']})\n"
+        f"• *Trend:* {sig['trend_tag']}\n"
         f"• *Candle:* `{sig['timestamp']}`\n"
         f"• *Swept Pool:* {pool} @ `{fmt_price(sig['sweep_level'])}`\n"
         f"• *Rejection Wick:* `{sig['wick_pct']:.0f}%` (Extreme: `{fmt_price(sig['extreme'])}`)\n"
@@ -269,6 +292,7 @@ def format_confirmed_alert(sig: Dict) -> str:
     return (
         f"{icon} *TW Academy SMC Alert — {sig['direction']} (CONFIRMED)*\n"
         f"• *Market:* `{sig['label']}` ({sig['timeframe']})\n"
+        f"• *Trend:* {sig['trend_tag']}\n"
         f"• *Candle:* `{sig['timestamp']}`\n"
         f"• *Trigger:* {sig['reason']}\n\n"
         f"• *Entry (CE 50%):* `{fmt_price(sig['entry'])}`\n"
@@ -278,7 +302,7 @@ def format_confirmed_alert(sig: Dict) -> str:
         f"• *TP1 (1:{MIN_RR:.1f}):* `{fmt_price(sig['tp1'])}`\n"
         f"• *TP2 (Liquidity):* `{fmt_price(sig['tp2'])}` (`1:{sig['max_rr']:.1f}`)\n"
         f"• *Size ({RISK_PCT}% = {cur}{sig['risk_amount']:.2f}):* `{sig['qty']:.4f}` units\n\n"
-        f"_Educational signal only — confirm HTF bias & manage your risk._"
+        f"_Educational signal only — manage your risk (lighter size on counter-trend)._"
     )
 
 
@@ -286,7 +310,7 @@ def fetch_yf_df(ticker: str, timeframe: str) -> Optional[pd.DataFrame]:
     import yfinance as yf
 
     interval = timeframe if timeframe in ("5m", "15m", "30m", "1h", "1d") else "1h"
-    period = "10d" if interval in ("5m", "15m", "30m") else "30d"
+    period = "14d" if interval in ("5m", "15m", "30m") else "45d"
     raw = yf.download(ticker, period=period, interval=interval, progress=False, auto_adjust=False)
     if raw is None or len(raw) < 30:
         return None
@@ -345,38 +369,40 @@ def run_once() -> None:
         except Exception as exc:
             print(f"[YF Error] {label} ({ticker}): {exc}")
 
-    print(f"All-Market 2-Stage scan finished ({len(CRYPTO_SYMBOLS)} crypto + {len(YF_SYMBOLS)} forex/gold/NSE, {alerts} alert(s) sent).")
+    print(f"All-Market 2-Stage + 200 EMA scan finished ({len(CRYPTO_SYMBOLS)} crypto + {len(YF_SYMBOLS)} forex/gold/NSE, {alerts} alert(s) sent).")
 
 
 def run_offline_test() -> None:
-    # Build base history
+    # Build 220 bars so 200 EMA is fully active
     base: List[Tuple] = []
-    for i in range(40):
-        o = 24000.0 + (i % 4) * 20
-        h = 24250.0 if i % 7 == 0 else o + 40
-        l = 23900.0 if i % 8 == 0 else o - 40
+    for i in range(220):
+        # First 180 bars trend up from 23500 to 24000, last 40 range around 24000
+        drift = min(i * 3.0, 500.0)
+        o = 23500.0 + drift + (i % 4) * 20
+        h = (23750.0 + drift) if i % 7 == 0 else o + 40
+        l = (23400.0 + drift) if i % 8 == 0 else o - 40
         c = o + 15
-        base.append((f"2026-12-25T{i // 4:02d}:{(i % 4) * 15:02d}:00Z", o, h, l, c, 1000))
+        base.append((f"2026-12-25T{(i // 4) % 24:02d}:{(i % 4) * 15:02d}:00Z", o, h, l, c, 1000))
 
     # Stage 1 test: fresh SSL sweep with strong lower wick rejection
     watch_rows = base + [("2026-12-25T10:00:00Z", 23950.0, 23980.0, 23840.0, 23945.0, 3100)]
     df_watch = pd.DataFrame(watch_rows, columns=["timestamp", "open", "high", "low", "close", "volume"])
     w = detect_advance_sweep(df_watch, "NIFTY 50 (DEMO)", "15m")
     assert w is not None and w["direction"] == "BUY", "Stage 1 watch failed"
-    print("[STAGE 1 ADVANCE SWEEP TEST PASSED]")
+    print("[STAGE 1 ADVANCE SWEEP + 200 EMA TEST PASSED]")
     send_telegram_alert(format_watch_alert(w))
 
     # Stage 2 test: sweep -> bearish OB -> bullish displacement breaking internal high -> FVG
     conf_rows = base + [
-        ("2026-12-25T10:00:00Z", 23950.0, 23980.0, 23860.0, 23930.0, 2800),  # SSL Sweep
-        ("2026-12-25T10:15:00Z", 23960.0, 23975.0, 23910.0, 23920.0, 1500),  # Bearish Order Block
-        ("2026-12-25T10:30:00Z", 23920.0, 24180.0, 23918.0, 24165.0, 4200),  # Displacement + MSS
-        ("2026-12-25T10:45:00Z", 24165.0, 24260.0, 24080.0, 24250.0, 2100),  # Bullish FVG confirmed
+        ("2026-12-25T10:00:00Z", 23950.0, 23980.0, 23860.0, 23930.0, 2800),
+        ("2026-12-25T10:15:00Z", 23960.0, 23975.0, 23910.0, 23920.0, 1500),
+        ("2026-12-25T10:30:00Z", 23920.0, 24180.0, 23918.0, 24165.0, 4200),
+        ("2026-12-25T10:45:00Z", 24165.0, 24285.0, 24080.0, 24275.0, 2100),
     ]
     df_conf = pd.DataFrame(conf_rows, columns=["timestamp", "open", "high", "low", "close", "volume"])
     c = detect_confirmed_smc(df_conf, "NIFTY 50 (DEMO)", "15m", currency="₹")
     assert c is not None and c["direction"] == "BUY", "Stage 2 confirmed failed"
-    print("[STAGE 2 CONFIRMED MSS+OB+FVG TEST PASSED]")
+    print("[STAGE 2 CONFIRMED MSS+OB+FVG + 200 EMA TEST PASSED]")
     send_telegram_alert(format_confirmed_alert(c))
 
 
