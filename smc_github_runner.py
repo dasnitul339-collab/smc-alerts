@@ -1,4 +1,3 @@
-```python
 import argparse
 import os
 from datetime import datetime, timezone
@@ -414,4 +413,3 @@ if __name__ == "__main__":
         run_offline_test()
     else:
         run_once()
-```
