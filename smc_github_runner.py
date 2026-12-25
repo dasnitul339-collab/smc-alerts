@@ -10,18 +10,35 @@ except ImportError:
     requests = None
 
 # ============================================================
-# CONFIGURATION — Edit directly on GitHub from your phone!
+# WATCHLIST — Edit directly on GitHub from your phone!
 # ============================================================
-EXCHANGE_ID = "binance"
-SYMBOLS = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT"]
-TIMEFRAME = "15m"           # Recommended for GitHub Actions: "15m", "1h", "4h"
+TIMEFRAME = "15m"           # "15m", "1h", "4h" (1h & 15m recommended)
 LOOKBACK_BARS = 120
 
+# 1. Crypto (Binance public spot via ccxt)
+CRYPTO_SYMBOLS = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "XRP/USDT"]
+
+# 2. Forex, Gold & Indian Markets (Yahoo Finance via yfinance)
+# Format: ("Ticker", "Friendly Label", "Currency Symbol")
+YF_SYMBOLS = [
+    ("GC=F", "GOLD (XAU/USD)", "$"),
+    ("EURUSD=X", "EUR/USD", "$"),
+    ("GBPUSD=X", "GBP/USD", "$"),
+    ("USDJPY=X", "USD/JPY", "¥"),
+    ("^NSEI", "NIFTY 50", "₹"),
+    ("^NSEBANK", "BANKNIFTY", "₹"),
+    ("RELIANCE.NS", "RELIANCE (NSE)", "₹"),
+    ("HDFCBANK.NS", "HDFCBANK (NSE)", "₹"),
+]
+
+# SMC Rules
 SWING_LEN = 8
 SWEEP_WINDOW = 6
 DISP_BODY_MIN = 0.60
 
-ACCOUNT_CAPITAL = 10000.0
+# Risk Management
+ACCOUNT_CAPITAL_USD = 1000.0     # Used for Crypto / Forex / Gold
+ACCOUNT_CAPITAL_INR = 100000.0   # Used for Indian Stocks / Indices
 RISK_PCT = 1.0
 MIN_RR = 2.0
 
@@ -45,7 +62,7 @@ def send_telegram_alert(message: str) -> None:
         print(f"[Telegram Warning] HTTP {r.status_code}: {r.text}")
 
 
-def detect_smc_signal(df: pd.DataFrame, symbol: str, timeframe: str) -> Optional[Dict]:
+def detect_smc_signal(df: pd.DataFrame, label: str, timeframe: str, currency: str = "$") -> Optional[Dict]:
     if len(df) < SWING_LEN * 2 + SWEEP_WINDOW + 5:
         return None
     d = df.reset_index(drop=True).copy()
@@ -66,7 +83,8 @@ def detect_smc_signal(df: pd.DataFrame, symbol: str, timeframe: str) -> Optional
     bull_fvg = (float(c3["low"]) > float(c1["high"])) and (float(c2["close"]) > float(c2["open"])) and is_disp
     bear_fvg = (float(c3["high"]) < float(c1["low"])) and (float(c2["close"]) < float(c2["open"])) and is_disp
 
-    risk_amount = ACCOUNT_CAPITAL * (RISK_PCT / 100.0)
+    capital = ACCOUNT_CAPITAL_INR if currency == "₹" else ACCOUNT_CAPITAL_USD
+    risk_amount = capital * (RISK_PCT / 100.0)
     ts = str(c3["timestamp"])
 
     if bull_sweep and bull_fvg:
@@ -78,7 +96,8 @@ def detect_smc_signal(df: pd.DataFrame, symbol: str, timeframe: str) -> Optional
         tp1 = entry + risk_dist * MIN_RR
         tp2 = bsl_level if bsl_level > tp1 else entry + risk_dist * (MIN_RR + 1.0)
         return {
-            "symbol": symbol, "timeframe": timeframe, "timestamp": ts, "direction": "BUY",
+            "label": label, "currency": currency, "timeframe": timeframe, "timestamp": ts,
+            "direction": "BUY",
             "reason": f"SSL Sweep ({ssl_level:.4f}) + Displacement ({body_ratio*100:.0f}%) + Bullish FVG",
             "entry": entry, "fvg_low": float(c1["high"]), "fvg_high": float(c3["low"]),
             "sl": sl, "tp1": tp1, "tp2": tp2, "max_rr": (tp2 - entry) / risk_dist,
@@ -94,7 +113,8 @@ def detect_smc_signal(df: pd.DataFrame, symbol: str, timeframe: str) -> Optional
         tp1 = entry - risk_dist * MIN_RR
         tp2 = ssl_level if ssl_level < tp1 else entry - risk_dist * (MIN_RR + 1.0)
         return {
-            "symbol": symbol, "timeframe": timeframe, "timestamp": ts, "direction": "SELL",
+            "label": label, "currency": currency, "timeframe": timeframe, "timestamp": ts,
+            "direction": "SELL",
             "reason": f"BSL Sweep ({bsl_level:.4f}) + Displacement ({body_ratio*100:.0f}%) + Bearish FVG",
             "entry": entry, "fvg_low": float(c3["high"]), "fvg_high": float(c1["low"]),
             "sl": sl, "tp1": tp1, "tp2": tp2, "max_rr": (entry - tp2) / risk_dist,
@@ -103,60 +123,94 @@ def detect_smc_signal(df: pd.DataFrame, symbol: str, timeframe: str) -> Optional
     return None
 
 
+def fmt_price(p: float) -> str:
+    return f"{p:.5f}" if p < 10 else f"{p:.2f}"
+
+
 def format_alert(sig: Dict) -> str:
     icon = "🟢" if sig["direction"] == "BUY" else "🔴"
+    cur = sig["currency"]
     return (
         f"{icon} *TW Academy SMC Alert — {sig['direction']}*\n"
-        f"• *Pair:* `{sig['symbol']}` ({sig['timeframe']})\n"
+        f"• *Market:* `{sig['label']}` ({sig['timeframe']})\n"
         f"• *Candle:* `{sig['timestamp']}`\n"
         f"• *Trigger:* {sig['reason']}\n\n"
-        f"• *Entry (CE 50%):* `{sig['entry']:.4f}`\n"
-        f"• *FVG Zone:* `{sig['fvg_low']:.4f}` – `{sig['fvg_high']:.4f}`\n"
-        f"• *Stop Loss:* `{sig['sl']:.4f}`\n"
-        f"• *TP1 (1:{MIN_RR:.1f}):* `{sig['tp1']:.4f}`\n"
-        f"• *TP2 (Liquidity):* `{sig['tp2']:.4f}` (`1:{sig['max_rr']:.1f}`)\n"
-        f"• *Position Size ({RISK_PCT}% = ${sig['risk_amount']:.2f}):* `{sig['qty']:.4f}` units\n\n"
+        f"• *Entry (CE 50%):* `{fmt_price(sig['entry'])}`\n"
+        f"• *FVG Zone:* `{fmt_price(sig['fvg_low'])}` – `{fmt_price(sig['fvg_high'])}`\n"
+        f"• *Stop Loss:* `{fmt_price(sig['sl'])}`\n"
+        f"• *TP1 (1:{MIN_RR:.1f}):* `{fmt_price(sig['tp1'])}`\n"
+        f"• *TP2 (Liquidity):* `{fmt_price(sig['tp2'])}` (`1:{sig['max_rr']:.1f}`)\n"
+        f"• *Size ({RISK_PCT}% = {cur}{sig['risk_amount']:.2f}):* `{sig['qty']:.4f}` units\n\n"
         f"_Educational signal only — confirm HTF bias & manage your risk._"
     )
+
+
+def fetch_yf_df(ticker: str, timeframe: str) -> Optional[pd.DataFrame]:
+    import yfinance as yf
+
+    interval = timeframe if timeframe in ("5m", "15m", "30m", "1h", "1d") else "1h"
+    period = "10d" if interval in ("5m", "15m", "30m") else "30d"
+    raw = yf.download(ticker, period=period, interval=interval, progress=False, auto_adjust=False)
+    if raw is None or len(raw) < 30:
+        return None
+    if isinstance(raw.columns, pd.MultiIndex):
+        raw.columns = raw.columns.get_level_values(0)
+    raw = raw.rename(columns={"Open": "open", "High": "high", "Low": "low", "Close": "close", "Volume": "volume"})
+    raw = raw.dropna(subset=["open", "high", "low", "close"]).iloc[:-1]
+    raw["timestamp"] = pd.to_datetime(raw.index, utc=True).strftime("%Y-%m-%d %H:%M UTC")
+    return raw[["timestamp", "open", "high", "low", "close", "volume"]].reset_index(drop=True)
 
 
 def run_once() -> None:
     import ccxt
 
-    exchange = getattr(ccxt, EXCHANGE_ID)({"enableRateLimit": True})
     alerts = 0
-    for sym in SYMBOLS:
+    exchange = ccxt.binance({"enableRateLimit": True})
+    for sym in CRYPTO_SYMBOLS:
         try:
             ohlcv = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=LOOKBACK_BARS)
             closed = ohlcv[:-1]
             df = pd.DataFrame(closed, columns=["ts_ms", "open", "high", "low", "close", "volume"])
             df["timestamp"] = pd.to_datetime(df["ts_ms"], unit="ms", utc=True).dt.strftime("%Y-%m-%d %H:%M UTC")
-            sig = detect_smc_signal(df, sym, TIMEFRAME)
+            sig = detect_smc_signal(df, sym, TIMEFRAME, currency="$")
             if sig:
                 send_telegram_alert(format_alert(sig))
                 alerts += 1
         except Exception as exc:
-            print(f"[Scan Error] {sym}: {exc}")
-    print(f"Scan finished ({len(SYMBOLS)} pairs, {alerts} alert(s) sent).")
+            print(f"[Crypto Error] {sym}: {exc}")
+
+    for ticker, label, cur in YF_SYMBOLS:
+        try:
+            df = fetch_yf_df(ticker, TIMEFRAME)
+            if df is None:
+                continue
+            sig = detect_smc_signal(df, label, TIMEFRAME, currency=cur)
+            if sig:
+                send_telegram_alert(format_alert(sig))
+                alerts += 1
+        except Exception as exc:
+            print(f"[YF Error] {label} ({ticker}): {exc}")
+
+    print(f"All-Market scan finished ({len(CRYPTO_SYMBOLS)} crypto + {len(YF_SYMBOLS)} forex/gold/NSE, {alerts} alert(s) sent).")
 
 
 def run_offline_test() -> None:
     rows: List[Tuple] = []
     for i in range(40):
-        o = 100.0 + (i % 4)
-        h = 107.5 if i % 7 == 0 else o + 1.5
-        l = 96.0 if i % 8 == 0 else o - 1.5
-        c = o + 0.5
+        o = 24000.0 + (i % 4) * 20
+        h = 24250.0 if i % 7 == 0 else o + 40
+        l = 23900.0 if i % 8 == 0 else o - 40
+        c = o + 15
         rows.append((f"2026-12-25T{i // 4:02d}:{(i % 4) * 15:02d}:00Z", o, h, l, c, 1000))
-    rows.append(("2026-12-25T10:00:00Z", 97.2, 97.5, 94.8, 96.8, 2800))
-    rows.append(("2026-12-25T10:15:00Z", 96.8, 98.2, 96.5, 97.9, 1500))
-    rows.append(("2026-12-25T10:30:00Z", 97.9, 104.2, 97.6, 103.8, 4200))
-    rows.append(("2026-12-25T10:45:00Z", 103.8, 105.0, 101.0, 104.4, 2100))
+    rows.append(("2026-12-25T10:00:00Z", 23950.0, 23980.0, 23860.0, 23930.0, 2800))
+    rows.append(("2026-12-25T10:15:00Z", 23930.0, 23990.0, 23920.0, 23980.0, 1500))
+    rows.append(("2026-12-25T10:30:00Z", 23980.0, 24180.0, 23975.0, 24165.0, 4200))
+    rows.append(("2026-12-25T10:45:00Z", 24165.0, 24210.0, 24080.0, 24195.0, 2100))
 
     df = pd.DataFrame(rows, columns=["timestamp", "open", "high", "low", "close", "volume"])
-    sig = detect_smc_signal(df, "BTC/USDT (DEMO)", "15m")
+    sig = detect_smc_signal(df, "NIFTY 50 (DEMO)", "15m", currency="₹")
     assert sig is not None and sig["direction"] == "BUY"
-    print("[GITHUB RUNNER SELF-TEST PASSED]")
+    print("[MULTI-MARKET SELF-TEST PASSED]")
     send_telegram_alert(format_alert(sig))
 
 
