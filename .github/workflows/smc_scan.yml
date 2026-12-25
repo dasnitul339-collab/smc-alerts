@@ -19,7 +19,8 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install ccxt pandas requests
+        run:  pip install ccxt yfinance pandas requests
+
 
       - name: Run SMC Scanner
         env:
