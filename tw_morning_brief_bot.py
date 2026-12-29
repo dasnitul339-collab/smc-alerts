@@ -236,7 +236,7 @@ def fetch_news(limit: int = 5) -> List[str]:
             # Drop trailing " - Source Name" noise only if too long
             if t and t.lower() not in seen:
                 seen.add(t.lower())
-                titles.append(t[:120])
+                titles.append(t if len(t) <= 145 else t[:142].rsplit(' ', 1)[0] + '...')
             if len(titles) >= limit:
                 break
         return titles
@@ -247,37 +247,92 @@ def fetch_news(limit: int = 5) -> List[str]:
 
 def compute_overall_sentiment(
     idx_data: List[dict], vix_info: Optional[dict], cues: List[dict], fii_dii: Optional[dict]
-) -> Tuple[str, str]:
+) -> Tuple[str, List[str]]:
     score = 0
+    bull_drivers, bear_drivers = [], []
+
     for d in idx_data:
-        score += 1 if d["chg_pct"] > 0.25 else (-1 if d["chg_pct"] < -0.25 else 0)
-        score += 1 if d["bias"] == "BULLISH" else (-1 if d["bias"] == "BEARISH" else 0)
+        if d["chg_pct"] > 0.25:
+            score += 1
+        elif d["chg_pct"] < -0.25:
+            score -= 1
+        if d["bias"] == "BULLISH":
+            score += 1
+            bull_drivers.append(f"{d['name']} EMA bullish")
+        elif d["bias"] == "BEARISH":
+            score -= 1
+            bear_drivers.append(f"{d['name']} EMA bearish")
 
     for c in cues:
         if c["label"] in ("S&P 500", "Nasdaq", "Nikkei 225"):
-            score += 1 if c["chg_pct"] > 0.35 else (-1 if c["chg_pct"] < -0.35 else 0)
+            if c["chg_pct"] > 0.35:
+                score += 1
+                bull_drivers.append(f"{c['label']} +{c['chg_pct']:.2f}%")
+            elif c["chg_pct"] < -0.35:
+                score -= 1
+                bear_drivers.append(f"{c['label']} {c['chg_pct']:.2f}%")
         elif c["label"] == "Brent Crude":
-            score += -1 if c["chg_pct"] > 1.5 else (1 if c["chg_pct"] < -1.5 else 0)
+            if c["chg_pct"] > 1.5:
+                score -= 1
+                bear_drivers.append(f"Crude up +{c['chg_pct']:.1f}%")
+            elif c["chg_pct"] < -1.5:
+                score += 1
+                bull_drivers.append(f"Crude down {c['chg_pct']:.1f}%")
 
     if fii_dii:
         combined = fii_dii.get("fii_net", 0.0) + fii_dii.get("dii_net", 0.0)
-        score += 1 if combined > 500 else (-1 if combined < -500 else 0)
+        if combined > 500:
+            score += 1
+            bull_drivers.append("net FII+DII inflow")
+        elif combined < -500:
+            score -= 1
+            bear_drivers.append("net FII+DII outflow")
 
     if score >= 3:
         label = "🟢 BULLISH BIAS"
-        plan = "Look for ORB-15 breakout buys above Pivot/PDH or PDL dip-reclaim setups."
+        tone_note = "Buyers have the edge—best results come from *SSL dips that reclaim support* or clean ORB-15 breakouts above Pivot."
     elif score <= -3:
         label = "🔴 BEARISH BIAS"
-        plan = "Favor sell-on-rise near R1/PDH or confirmed breakdowns below ORB-15 Low/Pivot."
+        tone_note = "Sellers have the edge—best results come from *BSL sweeps above resistance that fail back down* or breakdowns below Pivot."
     else:
         label = "🟡 NEUTRAL / RANGE-BOUND"
-        plan = "Expect two-sided sweeps; wait for confirmed PDH/PDL reclaim or clean ORB-15 close."
+        tone_note = "Mixed cues = *liquidity-hunt day*. Let price sweep PDH/PDL first, trap breakout traders, then trade the confirmed reclaim back to Pivot."
 
-    if vix_info and vix_info["val"] < 14.0:
-        plan += " Low VIX (<14): watch out for fake breakouts!"
-    elif vix_info and vix_info["val"] > 20.0:
-        plan += " High VIX (>20): cut position size & widen SL carefully."
-    return label, plan
+    lines: List[str] = [f"• *Bias & Why:* {tone_note}"]
+    if bull_drivers or bear_drivers:
+        parts = []
+        if bull_drivers:
+            parts.append("Bull: " + ", ".join(bull_drivers[:3]))
+        if bear_drivers:
+            parts.append("Bear: " + ", ".join(bear_drivers[:3]))
+        lines.append("• *Drivers:* " + " | ".join(parts))
+
+    # Exact A+ Sweep -> Trigger -> Target roadmap for EVERY index
+    for d in idx_data:
+        nm = d["name"]
+        lines.extend([
+            "",
+            f"🧭 *{nm} — EXACT ROADMAP*",
+            f"• *Best BUY (Sweep → Reclaim):* Wait for drop to sweep SSL `{d['ssl']:,.0f}` / PDL `{d['l']:,.0f}`, reclaim above `{d['l']:,.0f}` with ≥40% lower wick + next `5m` break high → *Target:* `{d['p']:,.0f}` (Pivot) → `{d['r1']:,.0f}` (R1) → `{d['bsl']:,.0f}` (BSL).",
+            f"• *Trend BUY (Breakout):* Clean `5m` close above PDH `{d['h']:,.0f}` (20 EMA > 50 EMA) → *Path:* `{d['r1']:,.0f}` → `{d['r2']:,.0f}`.",
+            f"• *Best SELL (Sweep → Reject):* Wait for spike to sweep BSL `{d['bsl']:,.0f}` / PDH `{d['h']:,.0f}`, close back below `{d['h']:,.0f}` with ≥40% upper wick + next `5m` break low → *Target:* `{d['p']:,.0f}` (Pivot) → `{d['s1']:,.0f}` (S1) → `{d['ssl']:,.0f}` (SSL).",
+            f"• *Trend SELL (Breakdown):* Clean `5m` close below PDL `{d['l']:,.0f}` (20 EMA < 50 EMA) → *Path:* `{d['s1']:,.0f}` → `{d['s2']:,.0f}`.",
+        ])
+
+    lines.append("")
+    if vix_info:
+        if vix_info["val"] < 14.0:
+            lines.append(f"• *VIX Rule ({vix_info['val']:.2f} LOW):* Breakouts fake out often—*Sweep & Reclaim setups usually give the best R:R.*")
+        elif vix_info["val"] > 20.0:
+            lines.append(f"• *VIX Rule ({vix_info['val']:.2f} HIGH):* Expect sharp moves—cut lot size in half and skip spikes >2× ATR.")
+        else:
+            lines.append(f"• *VIX Rule ({vix_info['val']:.2f} NORMAL):* Both Trend Breakout and Sweep & Reclaim work cleanly.")
+
+    lines.extend([
+        "• *Best Timing:* `09:35–11:30` & `13:15–14:45 IST` (skip `09:15–09:30` gap chaos & `11:30–13:15` lunch chop).",
+        "• *Risk Rule:* SL beyond sweep wick extreme | Max *1–2% risk* | Min *1:2 R:R* | Book/trail at TP1, exit by `15:15 IST`.",
+    ])
+    return label, lines
 
 
 def fmt_crore(val: float) -> str:
@@ -352,19 +407,18 @@ def build_messages(
 
     footer_lines = [
         "",
-        "🎯 *TODAY'S GAME PLAN*",
-        f"• {plan}",
-        "• Avoid blind `09:15–09:30` gaps — wait for ORB-15 close. Max *1–2% risk* per trade.",
+        "🎯 *TODAY'S GAME PLAN (STEP-BY-STEP)*",
+        *plan,
         "",
         "_@tradingwizards1 • Educational pre-market briefing — Not financial advice._",
     ]
 
     full_msg = "\n".join(header_lines + body_lines + news_lines + footer_lines)
-    # Telegram message limit is 4096 chars; split safely if ever exceeded
-    if len(full_msg) <= 4000:
+    # Telegram limit is 4096 chars; split cleanly into 2 parts when detailed
+    if len(full_msg) <= 3400:
         return [full_msg]
-    part1 = "\n".join(header_lines + body_lines)
-    part2 = "\n".join(news_lines + footer_lines)
+    part1 = "\n".join(header_lines + body_lines + news_lines)
+    part2 = "\n".join(footer_lines).lstrip()
     return [part1, part2]
 
 
