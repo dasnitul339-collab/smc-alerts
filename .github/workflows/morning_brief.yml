@@ -1,0 +1,28 @@
+name: Morning Pre-Market Briefing (9 AM IST)
+
+on:
+  schedule:
+    # Mon-Fri at 03:20 UTC (08:50 AM IST — arrives ~08:55-09:00 AM IST)
+    - cron: "20 3 * * 1-5"
+  workflow_dispatch:
+
+jobs:
+  briefing:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Send morning pre-market briefing
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 tw_morning_brief_bot.py
