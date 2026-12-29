@@ -1,0 +1,45 @@
+name: India Index Bot (Nifty / BankNifty / Sensex)
+
+on:
+  schedule:
+    # Every 5 min, Mon-Fri, 04:00-09:55 UTC (09:30 AM - 03:25 PM IST)
+    - cron: "*/5 4-9 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: india-index-bot
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run India Index scan (once)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 tw_india_index_bot.py --once
+
+      - name: Save alert state (prevents duplicate alerts)
+        run: |
+          if [ -f tw_bot_state.json ] && [ -n "$(git status --porcelain tw_bot_state.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add tw_bot_state.json
+            git commit -m "Update tw_bot_state.json"
+            git push
+          fi
