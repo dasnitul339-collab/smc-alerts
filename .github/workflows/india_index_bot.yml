@@ -3,7 +3,8 @@ name: India Index Bot (Nifty / BankNifty / Sensex)
 on:
   schedule:
     # Every 5 min, Mon-Fri, 04:00-09:55 UTC (09:30 AM - 03:25 PM IST)
-    - cron: "*/5 4-9 * * 1-5"
+    - cron: "2-59/5 4-9 * * 1-5"
+
   workflow_dispatch:
 
 permissions:
